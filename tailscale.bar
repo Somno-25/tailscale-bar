@@ -1,7 +1,7 @@
 <bar protocol-version="0" min-app-version="0.4.1"
      id="tailscale-status"
      title="Tailscale"
-     version="1.4.1"
+     version="1.5.0"
      icon="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2232%22%20height%3D%2232%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cg%20fill%3D%22%239ca3af%22%3E%3Ccircle%20cx%3D%225%22%20cy%3D%225%22%20r%3D%222.6%22/%3E%3Ccircle%20cx%3D%2219%22%20cy%3D%225%22%20r%3D%222.6%22/%3E%3Ccircle%20cx%3D%225%22%20cy%3D%2219%22%20r%3D%222.6%22/%3E%3Ccircle%20cx%3D%2219%22%20cy%3D%2219%22%20r%3D%222.6%22/%3E%3C%2Fg%3E%3Cg%20fill%3D%22%23e5e7eb%22%3E%3Ccircle%20cx%3D%2212%22%20cy%3D%225%22%20r%3D%222.6%22/%3E%3Ccircle%20cx%3D%2212%22%20cy%3D%2219%22%20r%3D%222.6%22/%3E%3C%2Fg%3E%3Cg%20fill%3D%22%23fbbf24%22%3E%3Ccircle%20cx%3D%225%22%20cy%3D%2212%22%20r%3D%222.6%22/%3E%3Ccircle%20cx%3D%2212%22%20cy%3D%2212%22%20r%3D%222.6%22/%3E%3Ccircle%20cx%3D%2219%22%20cy%3D%2212%22%20r%3D%222.6%22/%3E%3C%2Fg%3E%3C%2Fsvg%3E"
      description="通过 Tailscale 官方 API 查看 tailnet 中所有设备的在线状态、IP 地址、系统版本与密钥到期提醒，支持设备上下线通知、设备详情、搜索过滤与复制 IP。"
      license="MIT"
@@ -77,7 +77,7 @@ function osLabel(dev) {
   return v ? (os ? os + " " + v : v) : os;
 }
 function osShort(dev) {
-  return { linux: "Linux", windows: "Win", darwin: "macOS", ios: "iOS", android: "Android", tsos: "TS OS" }[dev.os] || dev.os || "?";
+  return { linux: "Linux", windows: "Windows", darwin: "macOS", ios: "iOS", android: "Android", tsos: "TS OS" }[dev.os] || dev.os || "";
 }
 function relTime(iso) {
   const t = Date.parse(iso);
@@ -208,6 +208,7 @@ async function tick(force) {
         online: on,
         os: osLabel(d),
         osName: osShort(d),
+        osLine: (osShort(d) + (d.clientVersion ? " " + shortVersion(d.clientVersion) : "")).trim(),
         user: d.user || "",
         tags: Array.isArray(d.tags) ? d.tags : [],
         exitNode: !!d.exitNode || !!(d.config && d.config.exitNode),
@@ -261,18 +262,27 @@ async function approveDevice(d) {
 function TX(text, extra) {
   return { type: "Text", props: Object.assign({ fontSize: 12 }, extra || {}), children: [{ text: String(text) }] };
 }
+// 单行截断文本（长内容不出换行）
+function line(text, extra) {
+  const t = String(text);
+  return { type: "Text", props: Object.assign({ fontSize: 12, singleLine: true, ellipsis: "…", minWidth: 0, tooltip: t }, extra || {}), children: [{ text: t }] };
+}
+function shortVersion(v) {
+  const str = String(v || "");
+  const m = /^(\d+(?:\.\d+)*)(?:-[a-z0-9]{6,})+$/i.exec(str);
+  return m ? m[1] : str;
+}
 function dot(color) {
-  return { type: "Box", props: { width: 8, height: 8, radius: 4, background: color } };
+  return { type: "Box", props: { width: 7, height: 7, radius: 4, background: color } };
 }
 function pill(text, bg, color) {
-  return { type: "Box", props: { background: bg || "surfaceHover", radius: 4, paddingTop: 1, paddingBottom: 1, paddingLeft: 6, paddingRight: 6 },
-    children: [{ type: "Text", props: { fontSize: 10, textColor: color || "textMuted" }, children: [{ text }] }] };
+  return { type: "Box", props: { background: bg || "surfaceHover", radius: 4, paddingTop: 1, paddingBottom: 1, paddingLeft: 5, paddingRight: 5 },
+    children: [TX(text, { fontSize: 10, textColor: color || "textMuted" })] };
 }
 function sectionHeader(label, count) {
-  return { type: "Row", props: { key: "sec-" + label, gap: 6, alignItems: "center", paddingTop: 8, paddingLeft: 14, paddingRight: 14 }, children: [
+  return { type: "Row", props: { key: "sec-" + label, gap: 5, alignItems: "center", paddingTop: 10, paddingLeft: 14, paddingRight: 14 }, children: [
     TX(label, { fontSize: 10, textColor: "textMuted", fontWeight: 600 }),
     TX(String(count), { fontSize: 10, textColor: "textMuted" }),
-    { type: "Divider", props: { orientation: "horizontal" } },
   ] };
 }
 function statChip(text) {
@@ -281,9 +291,10 @@ function statChip(text) {
 }
 function detailRow(label, value) {
   if (!value) return null;
-  return { type: "Row", props: { gapX: 8 }, children: [
-    TX(label, { fontSize: 11, textColor: "textMuted", width: 76 }),
-    TX(String(value), { fontSize: 11 }),
+  const v = String(value);
+  return { type: "Row", props: { gap: 8, alignItems: "center" }, children: [
+    TX(label, { fontSize: 11, textColor: "textMuted", width: 62 }),
+    { type: "Text", props: { fontSize: 11, grow: 1, minWidth: 0, singleLine: true, ellipsis: "…", tooltip: v }, children: [{ text: v }] },
   ] };
 }
 function toast(text) {
@@ -298,9 +309,21 @@ async function copyNow(text) {
     toast("复制失败：" + String(e && e.message || e) + "（内容: " + text + "）");
   }
 }
+// 紧凑小按钮（官方 ButtonBase 模式）
+function miniButton(key, label, onClick, opts) {
+  const o = opts || {};
+  return { type: "ButtonBase", props: {
+      key, label, tooltip: o.tooltip || label,
+      height: 22, paddingX: 8, radius: 6, alignItems: "center", justify: "center",
+      background: "surfaceHover",
+      ...(o.disabled
+        ? { disabled: true, opacity: 0.4 }
+        : { cursor: "pointer", hover: { background: "surfacePressed" }, pressed: { background: "surfacePressed" }, onClick }),
+    },
+    children: [TX(label, { fontSize: 11, textColor: o.accent ? "accent" : "text" })] };
+}
 function copyButton(key, label, text) {
-  return { type: "Button", props: { key, onClick: () => { void copyNow(text); } },
-    children: [TX(label, { fontSize: 11 })] };
+  return miniButton(key, label, () => { void copyNow(text); }, { tooltip: "复制 " + text });
 }
 function openAdmin(id) {
   try { $metrix.openURL("https://login.tailscale.com/admin/machines/" + id); } catch (e) { toast("无法打开管理后台"); }
@@ -319,25 +342,24 @@ function deviceCard(d) {
       key: "dev-" + d.id,
       label: d.host + (selected ? "（收起详情）" : "（展开详情）"),
       tooltip: selected ? "点击收起" : "点击展开详情",
-      gap: 8, alignItems: "center", padding: [8, 12], radius: 8, fillWidth: true,
+      gap: 10, alignItems: "center", padding: [7, 10], radius: 8, fillWidth: true,
       cursor: "pointer", hover: { background: "surfaceHover" }, pressed: { background: "surfacePressed" },
-      onClick: () => { selSet(selected ? null : d.id); toast(selected ? "已收起 " + d.host : "已展开 " + d.host); } },
+      onClick: () => { selSet(selected ? null : d.id); } },
     children: [
       dot(d.online ? "#34d399" : "#6b7280"),
-      { type: "Column", props: { gapY: 1 }, children: [
-        { type: "Row", props: { gapX: 6, alignItems: "center" }, children: [
-          TX(d.host, { fontWeight: d.online ? 600 : 400, textColor: nameColor }),
+      { type: "Column", props: { gap: 1, grow: 1, minWidth: 0 }, children: [
+        { type: "Row", props: { gap: 6, alignItems: "center", minWidth: 0 }, children: [
+          line(d.host, { fontWeight: d.online ? 600 : 400, textColor: nameColor }),
         ].concat(badges) },
-        { type: "Row", props: { gapX: 6, alignItems: "center" }, children: [
-          d.v4 ? TX(d.v4, { textColor: "textMuted", fontSize: 11 }) : null,
-          d.os ? TX(d.os, { textColor: "textMuted", fontSize: 11 }) : null,
-          d.online ? null : (d.lastSeen ? TX("离线 · " + d.lastSeen, { textColor: "textMuted", fontSize: 11 }) : TX("离线", { textColor: "textMuted", fontSize: 11 })),
+        { type: "Row", props: { gap: 6, alignItems: "center", minWidth: 0 }, children: [
+          d.v4 ? line(d.v4, { textColor: "textMuted", fontSize: 11 }) : null,
+          d.osLine ? line(d.osLine, { textColor: "textMuted", fontSize: 11 }) : null,
+          d.online ? null : line(d.lastSeen ? "离线 · " + d.lastSeen : "离线", { textColor: "textMuted", fontSize: 11 }),
         ].filter(Boolean) },
       ] },
-      { type: "Spacer" },
-      TX(selected ? "▾" : "▸", { fontSize: 11, textColor: "textMuted" }),
+      TX(selected ? "▾" : "▸", { fontSize: 10, textColor: "textMuted" }),
     ] };
-  const kids = [{ type: "Box", props: { paddingLeft: 8, paddingRight: 8 }, children: [head] }];
+  const kids = [{ type: "Box", props: { key: "wrap-" + d.id, paddingLeft: 6, paddingRight: 6 }, children: [head] }];
   if (selected) {
     const detailKids = [];
     detailKids.push(detailRow("IPv4", d.v4));
@@ -352,13 +374,12 @@ function deviceCard(d) {
     if (d.v4) btnRow.push(copyButton("cp4-" + d.id, "复制 IPv4", d.v4));
     if (d.v6) btnRow.push(copyButton("cp6-" + d.id, "复制 IPv6", d.v6));
     if (d.fqdn) btnRow.push(copyButton("cpn-" + d.id, "复制域名", d.fqdn));
-    detailKids.push({ type: "Row", props: { key: "btnrow-" + d.id, gap: 6, paddingTop: 6 }, children: btnRow });
-    detailKids.push({ type: "Row", props: { key: "btnrow2-" + d.id, gap: 6, paddingTop: 4 }, children: [
-      { type: "Button", props: { key: "admin-" + d.id, onClick: () => openAdmin(d.id) }, children: [TX("在管理后台打开", { fontSize: 11 })] },
-      !d.authorized ? { type: "Button", props: { key: "approve-" + d.id, disabled: actingId === d.id, onClick: () => { void approveDevice(d); } },
-        children: [TX(actingId === d.id ? "批准中…" : "批准此设备", { fontSize: 11 })] } : null,
+    detailKids.push({ type: "Row", props: { key: "btnrow-" + d.id, gap: 6, paddingTop: 8 }, children: btnRow });
+    detailKids.push({ type: "Row", props: { key: "btnrow2-" + d.id, gap: 6, paddingTop: 5 }, children: [
+      miniButton("admin-" + d.id, "管理后台", () => openAdmin(d.id), { tooltip: "在 Tailscale 管理后台打开此设备" }),
+      !d.authorized ? miniButton("approve-" + d.id, actingId === d.id ? "批准中…" : "批准设备", () => { void approveDevice(d); }, { disabled: actingId === d.id, accent: true }) : null,
     ].filter(Boolean) });
-    kids.push({ type: "Box", props: { key: "detail-" + d.id, background: "surface", radius: 8, marginX: 8, marginBottom: 4, paddingTop: 8, paddingBottom: 8, paddingLeft: 12, paddingRight: 12 },
+    kids.push({ type: "Box", props: { key: "detail-" + d.id, marginX: 14, marginBottom: 4, padding: [8, 10], radius: 8, border: [1, "border"] },
       children: detailKids.filter(Boolean) });
   }
   return kids;
@@ -408,7 +429,7 @@ function panel() {
     // 统计条
     const osCount = {};
     let expiring = 0;
-    for (const d of devices) { osCount[d.osName] = (osCount[d.osName] || 0) + 1; if (d.warnDays) expiring++; }
+    for (const d of devices) { if (d.osName) osCount[d.osName] = (osCount[d.osName] || 0) + 1; if (d.warnDays) expiring++; }
     const osBits = Object.keys(osCount).sort((a, b) => osCount[b] - osCount[a]).map(k => k + " " + osCount[k]);
     kids.push({ type: "Row", props: { gapX: 6, paddingLeft: 14, paddingRight: 14, paddingBottom: 4 }, children:
       [statChip("设备 " + devices.length)].concat(osBits.slice(0, 3).map(statChip)).concat(expiring ? [statChip("密钥警告 " + expiring)] : []) });
