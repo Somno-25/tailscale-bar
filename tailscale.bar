@@ -1,7 +1,7 @@
 <bar protocol-version="0" min-app-version="0.4.1"
      id="tailscale-status"
      title="Tailscale"
-     version="1.4.0"
+     version="1.4.1"
      icon="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2232%22%20height%3D%2232%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cg%20fill%3D%22%239ca3af%22%3E%3Ccircle%20cx%3D%225%22%20cy%3D%225%22%20r%3D%222.6%22/%3E%3Ccircle%20cx%3D%2219%22%20cy%3D%225%22%20r%3D%222.6%22/%3E%3Ccircle%20cx%3D%225%22%20cy%3D%2219%22%20r%3D%222.6%22/%3E%3Ccircle%20cx%3D%2219%22%20cy%3D%2219%22%20r%3D%222.6%22/%3E%3C%2Fg%3E%3Cg%20fill%3D%22%23e5e7eb%22%3E%3Ccircle%20cx%3D%2212%22%20cy%3D%225%22%20r%3D%222.6%22/%3E%3Ccircle%20cx%3D%2212%22%20cy%3D%2219%22%20r%3D%222.6%22/%3E%3C%2Fg%3E%3Cg%20fill%3D%22%23fbbf24%22%3E%3Ccircle%20cx%3D%225%22%20cy%3D%2212%22%20r%3D%222.6%22/%3E%3Ccircle%20cx%3D%2212%22%20cy%3D%2212%22%20r%3D%222.6%22/%3E%3Ccircle%20cx%3D%2219%22%20cy%3D%2212%22%20r%3D%222.6%22/%3E%3C%2Fg%3E%3C%2Fsvg%3E"
      description="通过 Tailscale 官方 API 查看 tailnet 中所有设备的在线状态、IP 地址、系统版本与密钥到期提醒，支持设备上下线通知、设备详情、搜索过滤与复制 IP。"
      license="MIT"
@@ -152,11 +152,11 @@ async function tick(force) {
   const now = Date.now();
   const fp = credFp();
   if (fp !== lastCredFp && fp) { paused = false; failCount = 0; lastCredFp = fp; lastAttemptAt = 0; force = true; }
-  if (paused && !force) return;
+  if (paused && !force) return false;
   const intervalMin = Number((E.inputs && E.inputs.refreshMinutes) || 5);
   const cooldown = Math.max(REFRESH_MS_MIN, intervalMin * 60 * 1000);
-  if (!force && (now - lastAttemptAt < cooldown || (lastAttemptAt && !lastOkAt))) return;
-  if (busy) return;
+  if (!force && (now - lastAttemptAt < cooldown || (lastAttemptAt && !lastOkAt))) return false;
+  if (busy) return false;
   busy = true;
   try {
     const data = await fetchJSON("/tailnet/-/devices");
@@ -241,6 +241,7 @@ async function tick(force) {
     busy = false;
   }
   sampledOnce = true;
+  return true; // 本次确实执行了查询，调用方据此决定是否重绘
 }
 
 // --- 写操作 ---
@@ -253,7 +254,7 @@ async function approveDevice(d) {
     const m = String(e && e.message || e);
     showToast(m === "__forbidden" ? "密钥没有写入权限，需在 Tailscale 后台生成带 write 权限的 API key" : "批准失败：" + m, "warn");
   } finally { actingId = null; }
-  void tick(true).then(() => { try { $metrix.invalidate(); } catch (e2) {} });
+  void tick(true).then((changed) => { if (changed) { try { $metrix.invalidate(); } catch (e2) {} } });
 }
 
 // --- UI ---
@@ -320,7 +321,7 @@ function deviceCard(d) {
       tooltip: selected ? "点击收起" : "点击展开详情",
       gap: 8, alignItems: "center", padding: [8, 12], radius: 8, fillWidth: true,
       cursor: "pointer", hover: { background: "surfaceHover" }, pressed: { background: "surfacePressed" },
-      onClick: () => { selSet(selected ? null : d.id); } },
+      onClick: () => { selSet(selected ? null : d.id); toast(selected ? "已收起 " + d.host : "已展开 " + d.host); } },
     children: [
       dot(d.online ? "#34d399" : "#6b7280"),
       { type: "Column", props: { gapY: 1 }, children: [
@@ -479,11 +480,11 @@ export default {
     if (now - tickTimer >= 60000) { tickTimer = now; }
     if (!busy) {
       // 打开面板时若数据已超过 1 分钟，绕过冷却立即刷新（暂停状态除外，避免反复撞限流）
-      if (lastOkAt && now - lastOkAt >= 60000 && now - lastAttemptAt >= 30000 && !paused) {
-        void tick(true).then(() => { try { $metrix.invalidate(); } catch (e) {} });
-      } else {
-        void tick(false).then(() => { try { $metrix.invalidate(); } catch (e) {} });
-      }
+      const force = lastOkAt && now - lastOkAt >= 60000 && now - lastAttemptAt >= 30000 && !paused;
+      void tick(!!force).then((changed) => {
+        // 仅在真正执行了查询时重绘——无条件 invalidate 会造成渲染死循环，点击事件全部失效
+        if (changed) { try { $metrix.invalidate(); } catch (e) {} }
+      });
     }
     return { tray: trayView(), panel: panel() };
   },
