@@ -1,0 +1,359 @@
+<bar protocol-version="0" min-app-version="0.4.1"
+     id="tailscale-status"
+     title="Tailscale"
+     version="1.1.0"
+     icon="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2232%22%20height%3D%2232%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cg%20fill%3D%22%239ca3af%22%3E%3Ccircle%20cx%3D%225%22%20cy%3D%225%22%20r%3D%222.6%22/%3E%3Ccircle%20cx%3D%2219%22%20cy%3D%225%22%20r%3D%222.6%22/%3E%3Ccircle%20cx%3D%225%22%20cy%3D%2219%22%20r%3D%222.6%22/%3E%3Ccircle%20cx%3D%2219%22%20cy%3D%2219%22%20r%3D%222.6%22/%3E%3C%2Fg%3E%3Cg%20fill%3D%22%23e5e7eb%22%3E%3Ccircle%20cx%3D%2212%22%20cy%3D%225%22%20r%3D%222.6%22/%3E%3Ccircle%20cx%3D%2212%22%20cy%3D%2219%22%20r%3D%222.6%22/%3E%3C%2Fg%3E%3Cg%20fill%3D%22%23fbbf24%22%3E%3Ccircle%20cx%3D%225%22%20cy%3D%2212%22%20r%3D%222.6%22/%3E%3Ccircle%20cx%3D%2212%22%20cy%3D%2212%22%20r%3D%222.6%22/%3E%3Ccircle%20cx%3D%2219%22%20cy%3D%2212%22%20r%3D%222.6%22/%3E%3C%2Fg%3E%3C%2Fsvg%3E"
+     description="通过 Tailscale 官方 API 查看 tailnet 中所有设备的在线状态、IP 地址、系统版本与密钥到期提醒，支持设备上下线通知与一键复制 IP。"
+     license="MIT"
+     category="network"
+     refresh="60s">
+  <locale lang="zh-Hans" title="Tailscale 状态" description="在菜单栏查看 tailnet 设备在线状态、IP 与密钥到期提醒。" />
+  <inputs>
+    <input name="tsApiKey" type="secret" label="Tailscale API 密钥"
+      description="在 https://login.tailscale.com/settings/keys 生成 API key（tskey-api- 开头），只读权限即可。" />
+    <input name="refreshMinutes" type="number" label="自动刷新间隔（分钟）" default="5" min="1" max="60" />
+    <input name="showOffline" type="bool" label="显示离线设备" default="true" />
+    <input name="showExternal" type="bool" label="显示外部节点（Mullvad 出口）" default="false" />
+    <input name="offlineNotify" type="bool" label="设备上下线通知" default="false" help="设备从在线变为离线或恢复在线时发送一次系统通知。" />
+    <input name="warnKeyDays" type="number" label="密钥到期提醒（天）" default="7" min="0" max="90" help="设备密钥将在 N 天内到期或已过期时显示警告；设为 0 关闭。" />
+    <input name="tray" type="select" label="托盘显示" default="count">
+      <option value="count" label="在线数/总数" />
+      <option value="plain" label="仅图标" />
+    </input>
+  </inputs>
+  <permissions>
+    <network origin="https://api.tailscale.com" />
+  </permissions>
+  <script apis="metrics clipboard"><![CDATA[
+const API = "https://api.tailscale.com/api/v2";
+const REFRESH_MS_MIN = 60 * 1000;
+let E = null;
+
+// --- 状态 ---
+let devices = null;          // 规整后的设备列表
+let meta = null;             // { domain }
+let lastOkAt = 0, error = "", busy = false, paused = false;
+let failCount = 0, lastAttemptAt = 0, lastCredFp = "";
+let sampledOnce = false;
+let lastOnlineMap = {};      // id -> bool，用于上下线通知
+let toast = null, toastSeq = 0;
+
+function getSecret(name) {
+  try { return String($metrix.secret(name) || "").trim(); } catch (e) { return ""; }
+}
+function credFp() {
+  const k = getSecret("tsApiKey");
+  let hash = 0;
+  for (let i = 0; i < k.length; i++) hash = (hash * 31 + k.charCodeAt(i)) >>> 0;
+  return String(hash) + ":" + k.length;
+}
+
+// --- 工具 ---
+function hostOf(name) {
+  const s = String(name || "").replace(/\.$/, "");
+  return s.split(".")[0] || s;
+}
+function ip4(dev) {
+  const list = dev.addresses || [];
+  return list.find(a => /^[0-9]+\./.test(a)) || list[0] || "";
+}
+function osLabel(dev) {
+  const os = { linux: "Linux", windows: "Windows", darwin: "macOS", ios: "iOS", android: "Android", tsos: "Tailscale OS" }[dev.os] || dev.os || "";
+  const v = dev.clientVersion || "";
+  return v ? (os ? os + " " + v : v) : os;
+}
+function relTime(iso) {
+  const t = Date.parse(iso);
+  if (!Number.isFinite(t)) return "";
+  const m = Math.round((Date.now() - t) / 60000);
+  if (m < 1) return "刚刚";
+  if (m < 60) return m + " 分钟前";
+  const h = Math.round(m / 60);
+  if (h < 24) return h + " 小时前";
+  return Math.round(h / 24) + " 天前";
+}
+function keyWarnDays(dev) {
+  const n = Number(E && E.inputs && E.inputs.warnKeyDays != null ? E.inputs.warnKeyDays : 7);
+  if (!n || dev.keyExpiryDisabled) return 0;
+  if (!dev.expires && !dev.keyExpiry) return 0;
+  const t = Date.parse(dev.expires || dev.keyExpiry);
+  if (!Number.isFinite(t)) return 0;
+  return Math.ceil((t - Date.now()) / 86400000); // 负数 = 已过期 N 天
+}
+function showToast(text, type) {
+  toast = { seq: ++toastSeq, text, type: type || "info" };
+}
+function notify(title, body) {
+  try { $metrix.notify({ title, body }); } catch (e) {}
+}
+function isOnline(d) {
+  if (d.connectedToControl != null) return d.connectedToControl === true;
+  return d.lastSeen ? Date.now() - Date.parse(d.lastSeen) < 120000 : false;
+}
+
+// --- 数据抓取 ---
+async function fetchJSON(path) {
+  const key = getSecret("tsApiKey");
+  if (!key) throw new Error("__noKey");
+  const res = await fetch(API + path, { headers: { Authorization: "Bearer " + key, Accept: "application/json" } });
+  const text = await res.text();
+  if (!res.ok) {
+    if (res.status === 401) throw new Error("API 密钥无效或已过期，请到 Tailscale 后台重新生成");
+    if (res.status === 429) throw new Error("请求过于频繁（HTTP 429），稍后自动重试");
+    let detail = "";
+    try { detail = (JSON.parse(text).message || "").slice(0, 100); } catch (e) {}
+    throw new Error("Tailscale API HTTP " + res.status + (detail ? "：" + detail : ""));
+  }
+  return JSON.parse(text);
+}
+
+async function tick(force) {
+  const now = Date.now();
+  const fp = credFp();
+  if (fp !== lastCredFp && fp) { paused = false; failCount = 0; lastCredFp = fp; lastAttemptAt = 0; force = true; }
+  if (paused && !force) return;
+  const intervalMin = Number((E.inputs && E.inputs.refreshMinutes) || 5);
+  const cooldown = Math.max(REFRESH_MS_MIN, intervalMin * 60 * 1000);
+  if (!force && (now - lastAttemptAt < cooldown || (lastAttemptAt && !lastOkAt))) return;
+  if (busy) return;
+  busy = true;
+  try {
+    const data = await fetchJSON("/tailnet/-/devices");
+    const raw = Array.isArray(data.devices) ? data.devices : [];
+    lastAttemptAt = Date.now();
+
+    // MagicDNS 域名从设备 FQDN 推导（避免额外请求）
+    if (!meta || now - (meta.at || 0) > 86400000) {
+      const fqdn = String((raw[0] && raw[0].name) || "").replace(/\.$/, "");
+      const parts = fqdn.split(".");
+      meta = { at: now, domain: parts.length > 2 ? parts.slice(1).join(".") : "" };
+    }
+
+    // 自机匹配：按 hostname
+    let selfHost = "";
+    try {
+      const hi = await $metrix.system("metrics.host.info");
+      selfHost = String(hi && (hi.hostname || hi.name || "")).toLowerCase();
+    } catch (e) {}
+
+    // 上下线通知
+    const notifyOn = !!(E.inputs && E.inputs.offlineNotify);
+    const nextMap = {};
+    if (notifyOn && sampledOnce) {
+      for (const d of raw) {
+        const was = lastOnlineMap[d.id];
+        const nowOn = d.connectedToControl === true;
+        nextMap[d.id] = nowOn;
+        if (typeof was === "boolean" && was !== nowOn) {
+          notify("Tailscale 设备" + (nowOn ? "上线" : "离线"), hostOf(d.name) + (nowOn ? " 已连接到 tailnet" : " 已离线"));
+        }
+      }
+    } else {
+      for (const d of raw) nextMap[d.id] = d.connectedToControl === true;
+    }
+    lastOnlineMap = nextMap;
+
+    const warnDays = Number((E.inputs && E.inputs.warnKeyDays) || 0);
+    const showOffline = !(E.inputs && E.inputs.showOffline === false);
+    const showExternal = !!(E.inputs && E.inputs.showExternal);
+    const list = raw.map(d => ({
+      id: d.id,
+      host: hostOf(d.name),
+      ip: ip4(d),
+      online: isOnline(d),
+      os: osLabel(d),
+      exitNode: !!d.exitNode || !!(d.config && d.config.exitNode),
+      external: !!d.isExternal,
+      authorized: d.authorized !== false,
+      updateAvailable: !!d.updateAvailable,
+      lastSeen: isOnline(d) ? "" : relTime(d.lastSeen),
+      warnDays: warnDays ? keyWarnDays(d) : 0,
+      self: selfHost && String(d.hostname || "").toLowerCase() === selfHost,
+    }));
+    devices = list.filter(d => showExternal || !d.external);
+    devices.sort((a, b) => (b.online - a.online) || (a.self ? -1 : b.self ? 1 : a.host.localeCompare(b.host)));
+    if (!devices.length) throw new Error(showExternal ? "tailnet 中没有设备" : "没有可显示的设备（外部节点已隐藏）");
+    lastOkAt = Date.now();
+    error = ""; failCount = 0; paused = false;
+  } catch (e) {
+    if (String(e && e.message) === "__noKey") { error = "__noKey"; lastAttemptAt = now; }
+    else {
+      error = String(e && e.message || e);
+      lastAttemptAt = Date.now();
+      failCount++;
+      if (failCount >= 3) paused = true;
+    }
+  } finally {
+    busy = false;
+  }
+  sampledOnce = true;
+}
+
+// --- UI ---
+function TX(text, extra) {
+  return { type: "Text", props: Object.assign({ fontSize: 12 }, extra || {}), children: [{ text: String(text) }] };
+}
+function dot(color) {
+  return { type: "Box", props: { width: 8, height: 8, radius: 4, background: color } };
+}
+function pill(text, bg, color) {
+  return { type: "Box", props: { background: bg || "surfaceHover", radius: 4, paddingTop: 1, paddingBottom: 1, paddingLeft: 6, paddingRight: 6 },
+    children: [{ type: "Text", props: { fontSize: 10, textColor: color || "textMuted" }, children: [{ text }] }] };
+}
+function sectionHeader(label, count) {
+  return { type: "Row", props: { gapX: 6, alignItems: "center", paddingTop: 8, paddingLeft: 14, paddingRight: 14 }, children: [
+    TX(label, { fontSize: 10, textColor: "textMuted", fontWeight: 600 }),
+    TX(String(count), { fontSize: 10, textColor: "textMuted" }),
+    { type: "Divider", props: { orientation: "horizontal" } },
+  ] };
+}
+function deviceCard(d) {
+  const badges = [];
+  if (d.self) badges.push(pill("本机", "accentSubtle", "text"));
+  if (d.exitNode) badges.push(pill("出口节点"));
+  if (d.external) badges.push(pill("外部"));
+  if (!d.authorized) badges.push(pill("未授权", "accentSubtle", "warning"));
+  if (d.updateAvailable) badges.push(pill("有更新"));
+  if (d.warnDays) badges.push(pill(d.warnDays < 0 ? "密钥已过期 " + (-d.warnDays) + " 天" : "密钥 " + d.warnDays + " 天后到期", "accentSubtle", "warning"));
+  const nameColor = d.online ? "text" : "textMuted";
+  const row = { type: "Row", props: { gapX: 8, alignItems: "center", paddingTop: 8, paddingBottom: 8, paddingLeft: 12, paddingRight: 12,
+      radius: 8, cursor: d.ip ? "pointer" : undefined,
+      hover: d.ip ? { background: "surfaceHover" } : undefined,
+      onClick: d.ip ? () => copyIp(d) : undefined },
+    children: [
+      dot(d.online ? "#34d399" : "#6b7280"),
+      { type: "Column", props: { gapY: 1 }, children: [
+        { type: "Row", props: { gapX: 6, alignItems: "center" }, children: [
+          TX(d.host, { fontWeight: d.online ? 600 : 400, textColor: nameColor }),
+        ].concat(badges) },
+        { type: "Row", props: { gapX: 6, alignItems: "center" }, children: [
+          d.ip ? TX(d.ip, { textColor: "textMuted", fontSize: 11 }) : null,
+          d.os ? TX(d.os, { textColor: "textMuted", fontSize: 11 }) : null,
+          d.online ? null : (d.lastSeen ? TX("离线 · " + d.lastSeen, { textColor: "textMuted", fontSize: 11 }) : TX("离线", { textColor: "textMuted", fontSize: 11 })),
+        ].filter(Boolean) },
+      ] },
+    ] };
+  return { type: "Box", props: { paddingLeft: 8, paddingRight: 8 }, children: [row] };
+}
+function copyIp(d) {
+  try {
+    navigator.clipboard.write([new ClipboardItem({ "text/plain": new Blob([d.ip], { type: "text/plain" }) })]);
+    showToast("已复制 " + d.host + " → " + d.ip, "ok");
+  } catch (e) {
+    showToast("复制失败：" + (e && e.message || e), "warn");
+  }
+}
+
+function panel() {
+  const kids = [];
+  const online = (devices || []).filter(d => d.online).length;
+  // 标题行
+  const head = { type: "Row", props: { alignItems: "center", gapX: 8, paddingTop: 11, paddingBottom: 7, paddingLeft: 14, paddingRight: 14 }, children: [
+    TX("Tailscale", { fontSize: 13, fontWeight: 600 }),
+  ] };
+  if (error === "__noKey") head.children.push(pill("需要密钥", "accentSubtle", "warning"));
+  else if (paused) head.children.push(pill("已暂停", "accentSubtle", "warning"));
+  else if (error) head.children.push(pill("查询失败", "accentSubtle", "warning"));
+  else if (devices) head.children.push(pill(online + "/" + devices.length + " 在线", "surfaceHover", online ? "text" : "textMuted"));
+  head.children.push({ type: "Spacer" });
+  const updated = lastOkAt ? new Date(lastOkAt).toTimeString().slice(0, 5) : "";
+  if (updated) head.children.push(TX(updated, { fontSize: 10, textColor: "textMuted" }));
+  kids.push(head);
+  if (meta && meta.domain) kids.push({ type: "Row", props: { paddingLeft: 14, paddingBottom: 4 }, children: [
+    TX(meta.domain, { fontSize: 10, textColor: "textMuted" }),
+  ] });
+
+  if (error === "__noKey") {
+    kids.push({ type: "Box", props: { background: "surface", radius: 8, marginX: 14, paddingTop: 10, paddingBottom: 10, paddingLeft: 12, paddingRight: 12 }, children: [
+      TX("还没有配置 Tailscale API 密钥", { fontWeight: 600 }),
+      TX("1. 打开 https://login.tailscale.com/settings/keys", { fontSize: 11, textColor: "textMuted" }),
+      TX("2. 选择 API keys → Generate API key", { fontSize: 11, textColor: "textMuted" }),
+      TX("3. 把 tskey-api- 开头的密钥填到看板设置", { fontSize: 11, textColor: "textMuted" }),
+      TX("4. 点右上角刷新按钮生效", { fontSize: 11, textColor: "textMuted" }),
+    ] });
+    return { type: "Column", props: { width: 340 }, children: kids };
+  }
+  if (paused) kids.push({ type: "Box", props: { background: "surface", radius: 8, marginX: 14, paddingTop: 10, paddingBottom: 10, paddingLeft: 12, paddingRight: 12 }, children: [
+    TX("连续查询失败，已暂停自动重试以避免限流。", { fontWeight: 600 }),
+    TX(error, { fontSize: 11, textColor: "textMuted" }),
+    TX("更新密钥或检查网络后，点右上角刷新恢复。", { fontSize: 11, textColor: "textMuted" }),
+  ] });
+  else if (error && !devices) kids.push({ type: "Box", props: { background: "surface", radius: 8, marginX: 14, paddingTop: 10, paddingBottom: 10, paddingLeft: 12, paddingRight: 12 }, children: [
+    TX("查询失败", { fontWeight: 600 }),
+    TX(error, { fontSize: 11, textColor: "textMuted" }),
+    TX("点击右上角刷新按钮重试", { fontSize: 11, textColor: "textMuted" }),
+  ] });
+
+  if (devices && devices.length) {
+    const onlineList = devices.filter(d => d.online);
+    const offlineList = devices.filter(d => !d.online);
+    if (onlineList.length) {
+      kids.push(sectionHeader("在线", onlineList.length));
+      for (const d of onlineList) kids.push(deviceCard(d));
+    }
+    if (offlineList.length) {
+      kids.push(sectionHeader("离线", offlineList.length));
+      for (const d of offlineList) kids.push(deviceCard(d));
+    }
+  }
+  // toast
+  if (toast) kids.push({ type: "Row", props: { paddingLeft: 14, paddingRight: 14, paddingTop: 6 }, children: [
+    TX(toast.text, { fontSize: 10, textColor: toast.type === "warn" ? "warning" : "textMuted" }),
+  ] });
+  const intervalMin = Number((E.inputs && E.inputs.refreshMinutes) || 5);
+  kids.push({ type: "Row", props: { paddingLeft: 14, paddingRight: 14, paddingTop: 6, paddingBottom: 8 }, children: [
+    TX("点设备复制 IP · 每 " + intervalMin + " 分钟自动刷新", { fontSize: 10, textColor: "textMuted" }),
+  ] });
+  return { type: "Column", props: { width: 340 }, children: kids };
+}
+
+function trayView() {
+  const mode = (E.inputs && E.inputs.tray) || "count";
+  let title = "T";
+  const online = (devices || []).filter(d => d.online).length;
+  if (mode !== "plain" && devices) {
+    title = "T " + online + "/" + devices.length;
+    if (!online) title = "T !";
+  }
+  if (error === "__noKey") title = "T ?";
+  const bits = [];
+  if (devices && mode !== "plain") {
+    const self = devices.filter(d => d.self)[0];
+    if (self) bits.push("本机" + (self.online ? "在线" : "离线"));
+    bits.push("在线 " + online + "/" + devices.length);
+    if (meta && meta.domain) bits.push(meta.domain);
+    if (lastOkAt) bits.push("更新 " + new Date(lastOkAt).toTimeString().slice(0, 5));
+  } else if (error === "__noKey") {
+    bits.push("需要配置 API 密钥");
+  } else if (error) {
+    bits.push(paused ? "已暂停" : "查询失败");
+  }
+  return {
+    title,
+    icon: "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2224%22%20height%3D%2224%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cg%20fill%3D%22currentColor%22%20opacity%3D%220.45%22%3E%3Ccircle%20cx%3D%225%22%20cy%3D%225%22%20r%3D%222.4%22/%3E%3Ccircle%20cx%3D%2219%22%20cy%3D%225%22%20r%3D%222.4%22/%3E%3Ccircle%20cx%3D%225%22%20cy%3D%2219%22%20r%3D%222.4%22/%3E%3Ccircle%20cx%3D%2219%22%20cy%3D%2219%22%20r%3D%222.4%22/%3E%3C%2Fg%3E%3Cg%20fill%3D%22currentColor%22%20opacity%3D%220.75%22%3E%3Ccircle%20cx%3D%2212%22%20cy%3D%225%22%20r%3D%222.4%22/%3E%3Ccircle%20cx%3D%2212%22%20cy%3D%2219%22%20r%3D%222.4%22/%3E%3C%2Fg%3E%3Cg%20fill%3D%22currentColor%22%3E%3Ccircle%20cx%3D%225%22%20cy%3D%2212%22%20r%3D%222.4%22/%3E%3Ccircle%20cx%3D%2212%22%20cy%3D%2212%22%20r%3D%222.4%22/%3E%3Ccircle%20cx%3D%2219%22%20cy%3D%2212%22%20r%3D%222.4%22/%3E%3C%2Fg%3E%3C%2Fsvg%3E",
+    tooltip: "Tailscale" + (bits.length ? " · " + bits.join(" · ") : " · 打开面板查看详情"),
+    menu: [
+      { label: "立即刷新", shortcut: "CommandOrControl+R" },
+      { separator: true },
+      { label: "打开 Tailscale 管理后台", onClick: { type: "openURL", url: "https://login.tailscale.com/admin/machines" } },
+    ],
+  };
+}
+
+let tickTimer = 0;
+export default {
+  async scheduled(env) {
+    // 监控类看板：后台按输入间隔轮询，保证托盘计数实时（tick 内有冷却与熔断保护）
+    E = env;
+    if (!busy) await tick(false);
+  },
+  render(env) {
+    E = env;
+    const now = Date.now();
+    if (now - tickTimer >= 60000) { tickTimer = now; }
+    if (!busy) void tick(false).then(() => { try { $metrix.invalidate(); } catch (e) {} });
+    return { tray: trayView(), panel: panel() };
+  },
+};
+]]></script>
+</bar>
