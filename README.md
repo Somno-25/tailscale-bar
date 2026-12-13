@@ -2,25 +2,19 @@
 
 简体中文 | [English](README.en.md)
 
-一个为 [Metrix.Bar](https://metrix.bar) 做的 Tailscale 原生看板：菜单栏实时显示 tailnet 在线设备数，点开面板查看每台设备的 IP、系统版本与密钥到期状态，点一下设备卡片即可复制 IP。
+一个为 [Metrix.Bar](https://metrix.bar) 做的 Tailscale 原生看板：菜单栏实时显示 tailnet 在线设备数，点开面板一眼看到在线比例，每台设备一行（名称 + IP），点一下展开详情并复制 IP。
 
 通过 Tailscale 官方管理 API（`api.tailscale.com`）查询，只读权限即可。本机无需安装 Tailscale 也能查看整个 tailnet 的设备状态；API 密钥保存在系统钥匙串里，不写入源码、不产生日志。
 
-已在注册表上架，可以直接安装：
-
-```text
-metrixbar://install/tailscale?registry_url=https%3A%2F%2Fawesome.metrix.bar%2Fdashboards%2Findex.json
-```
-
-也可以在 [awesome.metrix.bar](https://awesome.metrix.bar/dashboards/tailscale) 的详情页点「安装」。
-
 ## 预览
 
-浅色与深色主题下的面板（图中为示例数据）：
+浅色、深色主题与展开详情状态（图中为示例数据）：
 
 | 浅色 | 深色 |
 | --- | --- |
 | ![浅色主题面板](previews/preview-1.png) | ![深色主题面板](previews/preview-2.png) |
+
+![展开设备详情](previews/preview-3.png)
 
 ## 特性
 
@@ -33,17 +27,16 @@ metrixbar://install/tailscale?registry_url=https%3A%2F%2Fawesome.metrix.bar%2Fda
 
 **面板**
 
-- 统计条：设备总数、系统分布（Linux 5 · macOS 1 …）、密钥警告数
+- 主视觉：在线数大数字（`8 / 9`）+ 在线比例进度条 + 一行摘要（系统分布 Linux 5 · macOS 1 …、密钥警告数）
 - 打开面板时若数据超过 1 分钟自动强制刷新，看到的一定是新数据
-- 在线/离线两个分区，在线设备排前面
-- 每台设备：状态圆点（绿=在线，灰=离线）、DNS 名称、Tailscale IP、系统与客户端版本
+- 每台设备一行：状态圆点（绿=在线，灰=离线）+ 名称 + 徽章 + 右对齐 IP，离线设备显示「离线 · 17 分钟前」
+- 在线设备排前面，本机排最前
 - 徽章：本机、出口节点、外部节点、未授权、有更新、密钥到期提醒（N 天后到期 / 已过期 N 天）
-- 离线设备显示最近上线时间（「离线 · 17 分钟前」）
-- **点设备卡片展开详情**：IPv4 / IPv6 / MagicDNS 名称 / 所有者 / 标签 / 密钥到期日期 / 最近上线
-- 详情内一键复制：IPv4、IPv6、MagicDNS 域名各有独立复制按钮（toast 反馈）
-- **在管理后台打开**：直达该设备的管理页
-- **批准未授权设备**：未授权设备详情里有「批准此设备」按钮（需要带写权限的 API key，普通只读密钥会提示升级权限）
-- 顶部显示 tailnet 的 MagicDNS 域名
+- **点设备行展开详情**（选中行高亮）：IPv4 / IPv6 / MagicDNS 名称 / 系统与客户端版本 / 所有者 / 标签 / 密钥到期日期 / 最近上线
+- 详情内一键复制：IPv4、IPv6、MagicDNS 域名各有独立按钮（toast 反馈），按钮行自动换行
+- **管理后台**：直达该设备的管理页
+- **批准设备**：未授权设备详情里有「批准设备」按钮（需要带写权限的 API key，普通只读密钥会提示升级权限）
+- 顶部显示 tailnet 的 MagicDNS 域名与最近更新时间
 
 **提醒**
 
@@ -59,13 +52,9 @@ metrixbar://install/tailscale?registry_url=https%3A%2F%2Fawesome.metrix.bar%2Fda
 
 ## 安装
 
-### 从注册表安装（推荐）
-
-在 Metrix.Bar 的看板库中搜索 "Tailscale"，或使用上面的 `metrixbar://` 链接。
-
-### 手动安装
-
 下载本仓库的 [`tailscale.bar`](tailscale.bar)，双击或拖入 Metrix.Bar 即可安装。
+
+> 注册表（awesome.metrix.bar）上架准备中，上架后可直接在看板库搜索 "Tailscale" 一键安装。
 
 ## 配置
 

@@ -2,25 +2,19 @@
 
 [简体中文](README.md) | English
 
-A native Tailscale dashboard for [Metrix.Bar](https://metrix.bar): the menu bar shows how many devices in your tailnet are online, and the panel lists every device with its IP, OS/client version and key expiry status. Click a device card to copy its IP.
+A native Tailscale dashboard for [Metrix.Bar](https://metrix.bar): the menu bar shows how many devices in your tailnet are online, the panel leads with the online ratio, and every device gets one line (name + IP). Click a row to expand details and copy the IP.
 
 Queries the official Tailscale management API (`api.tailscale.com`) with read-only access. Tailscale does **not** need to be installed on the machine running the dashboard. Your API key is stored in the system keychain — never in the source, never in logs.
 
-Available in the registry for one-click install:
-
-```text
-metrixbar://install/tailscale?registry_url=https%3A%2F%2Fawesome.metrix.bar%2Fdashboards%2Findex.json
-```
-
-Or hit "Install" on the dashboard page at [awesome.metrix.bar](https://awesome.metrix.bar/dashboards/tailscale).
-
 ## Preview
 
-Panel in light and dark themes (sample data):
+Panel in light and dark themes, plus the expanded detail state (sample data):
 
 | Light | Dark |
 | --- | --- |
 | ![Light panel](previews/preview-1.png) | ![Dark panel](previews/preview-2.png) |
+
+![Expanded device details](previews/preview-3.png)
 
 ## Features
 
@@ -33,17 +27,16 @@ Panel in light and dark themes (sample data):
 
 **Panel**
 
-- Stats row: total devices, OS distribution (Linux 5 · macOS 1 …), key warning count
+- Hero: big online count (`8 / 9`), an online-ratio progress bar, and a one-line summary (OS distribution Linux 5 · macOS 1 …, key warning count)
 - Opening the panel force-refreshes data older than 1 minute, so what you see is always fresh
-- Online / offline sections, online devices first
-- Each device: status dot (green = online, gray = offline), DNS name, Tailscale IP, OS & client version
+- One line per device: status dot (green = online, gray = offline) + name + badges + right-aligned IP; offline devices show "offline · 17 min ago"
+- Online devices first, this machine first of all
 - Badges: self, exit node, external node, unauthorized, update available, key expiry warning (expires in N days / expired N days ago)
-- Offline devices show when they were last seen ("offline · 17 min ago")
-- **Click a device card to expand details**: IPv4 / IPv6 / MagicDNS name / owner / tags / key expiry date / last seen
-- One-click copy buttons for IPv4, IPv6 and the MagicDNS name (with toast feedback)
-- **Open in admin console** jumps straight to that device's admin page
-- **Approve unauthorized devices** right from the panel (requires an API key with write scope; read-only keys get a clear hint to upgrade)
-- The tailnet's MagicDNS domain is shown at the top
+- **Click a device row to expand details** (selected row is highlighted): IPv4 / IPv6 / MagicDNS name / OS & client version / owner / tags / key expiry date / last seen
+- One-click copy buttons for IPv4, IPv6 and the MagicDNS name (with toast feedback); the button row wraps automatically
+- **Admin console** jumps straight to that device's admin page
+- **Approve device** for unauthorized devices (requires an API key with write scope; read-only keys get a clear hint to upgrade)
+- The tailnet's MagicDNS domain and last update time are shown at the top
 
 **Alerts**
 
@@ -59,13 +52,9 @@ Panel in light and dark themes (sample data):
 
 ## Install
 
-### From the registry (recommended)
-
-Search for "Tailscale" in the Metrix.Bar dashboard gallery, or use the `metrixbar://` link above.
-
-### Manual
-
 Download [`tailscale.bar`](tailscale.bar) from this repo and open it with Metrix.Bar.
+
+> Registry listing (awesome.metrix.bar) is in progress; once listed you can search for "Tailscale" in the dashboard gallery for one-click install.
 
 ## Configuration
 
