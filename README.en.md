@@ -33,11 +33,16 @@ Panel in light and dark themes (sample data):
 
 **Panel**
 
+- Stats row: total devices, OS distribution (Linux 5 · macOS 1 …), key warning count
+- Search field: filter by name / IP / OS / owner as you type
 - Online / offline sections, online devices first
 - Each device: status dot (green = online, gray = offline), DNS name, Tailscale IP, OS & client version
 - Badges: self, exit node, external node, unauthorized, update available, key expiry warning (expires in N days / expired N days ago)
 - Offline devices show when they were last seen ("offline · 17 min ago")
-- **Click a device card to copy its IP**, with a toast confirmation
+- **Click a device card to expand details**: IPv4 / IPv6 / MagicDNS name / owner / tags / key expiry date / last seen
+- One-click copy buttons for IPv4, IPv6 and the MagicDNS name (with toast feedback)
+- **Open in admin console** jumps straight to that device's admin page
+- **Approve unauthorized devices** right from the panel (requires an API key with write scope; read-only keys get a clear hint to upgrade)
 - The tailnet's MagicDNS domain is shown at the top
 
 **Alerts**
