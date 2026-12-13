@@ -1,7 +1,7 @@
 <bar protocol-version="0" min-app-version="0.4.1"
      id="tailscale-status"
      title="Tailscale"
-     version="1.3.0"
+     version="1.4.0"
      icon="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2232%22%20height%3D%2232%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cg%20fill%3D%22%239ca3af%22%3E%3Ccircle%20cx%3D%225%22%20cy%3D%225%22%20r%3D%222.6%22/%3E%3Ccircle%20cx%3D%2219%22%20cy%3D%225%22%20r%3D%222.6%22/%3E%3Ccircle%20cx%3D%225%22%20cy%3D%2219%22%20r%3D%222.6%22/%3E%3Ccircle%20cx%3D%2219%22%20cy%3D%2219%22%20r%3D%222.6%22/%3E%3C%2Fg%3E%3Cg%20fill%3D%22%23e5e7eb%22%3E%3Ccircle%20cx%3D%2212%22%20cy%3D%225%22%20r%3D%222.6%22/%3E%3Ccircle%20cx%3D%2212%22%20cy%3D%2219%22%20r%3D%222.6%22/%3E%3C%2Fg%3E%3Cg%20fill%3D%22%23fbbf24%22%3E%3Ccircle%20cx%3D%225%22%20cy%3D%2212%22%20r%3D%222.6%22/%3E%3Ccircle%20cx%3D%2212%22%20cy%3D%2212%22%20r%3D%222.6%22/%3E%3Ccircle%20cx%3D%2219%22%20cy%3D%2212%22%20r%3D%222.6%22/%3E%3C%2Fg%3E%3C%2Fsvg%3E"
      description="通过 Tailscale 官方 API 查看 tailnet 中所有设备的在线状态、IP 地址、系统版本与密钥到期提醒，支持设备上下线通知、设备详情、搜索过滤与复制 IP。"
      license="MIT"
@@ -37,7 +37,17 @@ let failCount = 0, lastAttemptAt = 0, lastCredFp = "";
 let sampledOnce = false;
 let lastOnlineMap = {};      // id -> bool，用于上下线通知
 let panelToast = null, toastSeq = 0;
-let selectedId = null;       // 展开详情的设备
+let selectedId = null;       // 展开详情的设备（同时写入 store，防止渲染上下文重置）
+function selGet() {
+  if (selectedId != null) return selectedId;
+  try { const v = store.get("ts.selected", null); if (v) selectedId = v; } catch (e) {}
+  return selectedId;
+}
+function selSet(id) {
+  selectedId = id;
+  try { store.set("ts.selected", id == null ? "" : id); } catch (e) {}
+  try { $metrix.invalidate(); } catch (e) {}
+}
 let actingId = null;         // 正在执行写操作的设备
 
 function getSecret(name) {
@@ -258,7 +268,7 @@ function pill(text, bg, color) {
     children: [{ type: "Text", props: { fontSize: 10, textColor: color || "textMuted" }, children: [{ text }] }] };
 }
 function sectionHeader(label, count) {
-  return { type: "Row", props: { gapX: 6, alignItems: "center", paddingTop: 8, paddingLeft: 14, paddingRight: 14 }, children: [
+  return { type: "Row", props: { key: "sec-" + label, gap: 6, alignItems: "center", paddingTop: 8, paddingLeft: 14, paddingRight: 14 }, children: [
     TX(label, { fontSize: 10, textColor: "textMuted", fontWeight: 600 }),
     TX(String(count), { fontSize: 10, textColor: "textMuted" }),
     { type: "Divider", props: { orientation: "horizontal" } },
@@ -279,18 +289,23 @@ function toast(text) {
   // 优先原生 toast（面板外也可见），失败退回面板内提示
   try { $metrix.toast(text); } catch (e) { showToast(text); }
 }
-function copyButton(label, text) {
-  return { type: "Button", props: { text: label, fontSize: 11, onClick: async () => {
-    try {
-      await navigator.clipboard.write([new ClipboardItem({ "text/plain": new Blob([text], { type: "text/plain" }) })]);
-      toast("已复制 " + text);
-    } catch (e) {
-      toast("复制失败：" + String(e && e.message || e) + "（内容: " + text + "）");
-    }
-  } } };
+async function copyNow(text) {
+  try {
+    await navigator.clipboard.write([new ClipboardItem({ "text/plain": new Blob([text], { type: "text/plain" }) })]);
+    toast("已复制 " + text);
+  } catch (e) {
+    toast("复制失败：" + String(e && e.message || e) + "（内容: " + text + "）");
+  }
+}
+function copyButton(key, label, text) {
+  return { type: "Button", props: { key, onClick: () => { void copyNow(text); } },
+    children: [TX(label, { fontSize: 11 })] };
+}
+function openAdmin(id) {
+  try { $metrix.openURL("https://login.tailscale.com/admin/machines/" + id); } catch (e) { toast("无法打开管理后台"); }
 }
 function deviceCard(d) {
-  const selected = selectedId === d.id;
+  const selected = selGet() === d.id;
   const badges = [];
   if (d.self) badges.push(pill("本机", "accentSubtle", "text"));
   if (d.exitNode) badges.push(pill("出口节点"));
@@ -299,10 +314,13 @@ function deviceCard(d) {
   if (d.updateAvailable) badges.push(pill("有更新"));
   if (d.warnDays) badges.push(pill(d.warnDays < 0 ? "密钥已过期 " + (-d.warnDays) + " 天" : "密钥 " + d.warnDays + " 天后到期", "accentSubtle", "warning"));
   const nameColor = d.online ? "text" : "textMuted";
-  const head = { type: "Row", props: { gapX: 8, alignItems: "center", paddingTop: 8, paddingBottom: 8, paddingLeft: 12, paddingRight: 12,
-      radius: 8, cursor: "pointer",
-      hover: { background: "surfaceHover" },
-      onClick: () => { selectedId = selected ? null : d.id; try { $metrix.invalidate(); } catch (e) {} } },
+  const head = { type: "ButtonBase", props: {
+      key: "dev-" + d.id,
+      label: d.host + (selected ? "（收起详情）" : "（展开详情）"),
+      tooltip: selected ? "点击收起" : "点击展开详情",
+      gap: 8, alignItems: "center", padding: [8, 12], radius: 8, fillWidth: true,
+      cursor: "pointer", hover: { background: "surfaceHover" }, pressed: { background: "surfacePressed" },
+      onClick: () => { selSet(selected ? null : d.id); } },
     children: [
       dot(d.online ? "#34d399" : "#6b7280"),
       { type: "Column", props: { gapY: 1 }, children: [
@@ -330,15 +348,16 @@ function deviceCard(d) {
     detailKids.push(detailRow("密钥到期", d.keyExpiryDisabled ? "永不过期" : d.keyExpiryDate));
     detailKids.push(d.online ? null : (d.lastSeenAt ? detailRow("最近上线", d.lastSeenAt) : null));
     const btnRow = [];
-    if (d.v4) btnRow.push(copyButton("复制 IPv4", d.v4));
-    if (d.v6) btnRow.push(copyButton("复制 IPv6", d.v6));
-    if (d.fqdn) btnRow.push(copyButton("复制域名", d.fqdn));
-    detailKids.push({ type: "Row", props: { gapX: 6, paddingTop: 6 }, children: btnRow });
-    detailKids.push({ type: "Row", props: { gapX: 6, paddingTop: 4 }, children: [
-      { type: "Button", props: { text: "在管理后台打开", fontSize: 11, onClick: { type: "openURL", url: "https://login.tailscale.com/admin/machines/" + d.id } } },
-      !d.authorized ? { type: "Button", props: { text: actingId === d.id ? "批准中…" : "批准此设备", fontSize: 11, disabled: actingId === d.id, onClick: async () => { await approveDevice(d); } } } : null,
+    if (d.v4) btnRow.push(copyButton("cp4-" + d.id, "复制 IPv4", d.v4));
+    if (d.v6) btnRow.push(copyButton("cp6-" + d.id, "复制 IPv6", d.v6));
+    if (d.fqdn) btnRow.push(copyButton("cpn-" + d.id, "复制域名", d.fqdn));
+    detailKids.push({ type: "Row", props: { key: "btnrow-" + d.id, gap: 6, paddingTop: 6 }, children: btnRow });
+    detailKids.push({ type: "Row", props: { key: "btnrow2-" + d.id, gap: 6, paddingTop: 4 }, children: [
+      { type: "Button", props: { key: "admin-" + d.id, onClick: () => openAdmin(d.id) }, children: [TX("在管理后台打开", { fontSize: 11 })] },
+      !d.authorized ? { type: "Button", props: { key: "approve-" + d.id, disabled: actingId === d.id, onClick: () => { void approveDevice(d); } },
+        children: [TX(actingId === d.id ? "批准中…" : "批准此设备", { fontSize: 11 })] } : null,
     ].filter(Boolean) });
-    kids.push({ type: "Box", props: { background: "surface", radius: 8, marginX: 8, marginBottom: 4, paddingTop: 8, paddingBottom: 8, paddingLeft: 12, paddingRight: 12 },
+    kids.push({ type: "Box", props: { key: "detail-" + d.id, background: "surface", radius: 8, marginX: 8, marginBottom: 4, paddingTop: 8, paddingBottom: 8, paddingLeft: 12, paddingRight: 12 },
       children: detailKids.filter(Boolean) });
   }
   return kids;
@@ -442,7 +461,7 @@ function trayView() {
     menu: [
       { label: "立即刷新", shortcut: "CommandOrControl+R" },
       { separator: true },
-      { label: "打开 Tailscale 管理后台", onClick: { type: "openURL", url: "https://login.tailscale.com/admin/machines" } },
+      { label: "打开 Tailscale 管理后台", onClick: () => { try { $metrix.openURL("https://login.tailscale.com/admin/machines"); } catch (e) {} } },
     ],
   };
 }
