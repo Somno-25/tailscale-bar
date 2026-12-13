@@ -1,7 +1,7 @@
 <bar protocol-version="0" min-app-version="0.4.1"
      id="tailscale-status"
      title="Tailscale"
-     version="1.2.0"
+     version="1.3.0"
      icon="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2232%22%20height%3D%2232%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cg%20fill%3D%22%239ca3af%22%3E%3Ccircle%20cx%3D%225%22%20cy%3D%225%22%20r%3D%222.6%22/%3E%3Ccircle%20cx%3D%2219%22%20cy%3D%225%22%20r%3D%222.6%22/%3E%3Ccircle%20cx%3D%225%22%20cy%3D%2219%22%20r%3D%222.6%22/%3E%3Ccircle%20cx%3D%2219%22%20cy%3D%2219%22%20r%3D%222.6%22/%3E%3C%2Fg%3E%3Cg%20fill%3D%22%23e5e7eb%22%3E%3Ccircle%20cx%3D%2212%22%20cy%3D%225%22%20r%3D%222.6%22/%3E%3Ccircle%20cx%3D%2212%22%20cy%3D%2219%22%20r%3D%222.6%22/%3E%3C%2Fg%3E%3Cg%20fill%3D%22%23fbbf24%22%3E%3Ccircle%20cx%3D%225%22%20cy%3D%2212%22%20r%3D%222.6%22/%3E%3Ccircle%20cx%3D%2212%22%20cy%3D%2212%22%20r%3D%222.6%22/%3E%3Ccircle%20cx%3D%2219%22%20cy%3D%2212%22%20r%3D%222.6%22/%3E%3C%2Fg%3E%3C%2Fsvg%3E"
      description="通过 Tailscale 官方 API 查看 tailnet 中所有设备的在线状态、IP 地址、系统版本与密钥到期提醒，支持设备上下线通知、设备详情、搜索过滤与复制 IP。"
      license="MIT"
@@ -36,9 +36,8 @@ let lastOkAt = 0, error = "", busy = false, paused = false;
 let failCount = 0, lastAttemptAt = 0, lastCredFp = "";
 let sampledOnce = false;
 let lastOnlineMap = {};      // id -> bool，用于上下线通知
-let toast = null, toastSeq = 0;
+let panelToast = null, toastSeq = 0;
 let selectedId = null;       // 展开详情的设备
-let filterText = "";         // 搜索过滤
 let actingId = null;         // 正在执行写操作的设备
 
 function getSecret(name) {
@@ -95,7 +94,7 @@ function keyWarnDays(dev) {
   return Math.ceil((t - Date.now()) / 86400000); // 负数 = 已过期 N 天
 }
 function showToast(text, type) {
-  toast = { seq: ++toastSeq, text, type: type || "info" };
+  panelToast = { seq: ++toastSeq, text, type: type || "info" };
 }
 function notify(title, body) {
   try { $metrix.notify({ title, body }); } catch (e) {}
@@ -276,10 +275,18 @@ function detailRow(label, value) {
     TX(String(value), { fontSize: 11 }),
   ] };
 }
+function toast(text) {
+  // 优先原生 toast（面板外也可见），失败退回面板内提示
+  try { $metrix.toast(text); } catch (e) { showToast(text); }
+}
 function copyButton(label, text) {
   return { type: "Button", props: { text: label, fontSize: 11, onClick: async () => {
-    const r = await copyText(text);
-    showToast(r.ok ? "已复制 " + text : "复制失败：" + (r.reason || "") + "（IP: " + text + "）", r.ok ? "ok" : "warn");
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ "text/plain": new Blob([text], { type: "text/plain" }) })]);
+      toast("已复制 " + text);
+    } catch (e) {
+      toast("复制失败：" + String(e && e.message || e) + "（内容: " + text + "）");
+    }
   } } };
 }
 function deviceCard(d) {
@@ -385,37 +392,24 @@ function panel() {
     const osBits = Object.keys(osCount).sort((a, b) => osCount[b] - osCount[a]).map(k => k + " " + osCount[k]);
     kids.push({ type: "Row", props: { gapX: 6, paddingLeft: 14, paddingRight: 14, paddingBottom: 4 }, children:
       [statChip("设备 " + devices.length)].concat(osBits.slice(0, 3).map(statChip)).concat(expiring ? [statChip("密钥警告 " + expiring)] : []) });
-    // 搜索过滤
-    kids.push({ type: "Box", props: { marginX: 14, paddingBottom: 4 }, children: [
-      { type: "SearchField", props: { value: filterText, placeholder: "搜索名称 / IP / 系统…", onChange: (v) => { filterText = String(v || ""); try { $metrix.invalidate(); } catch (e) {} } } },
-    ] });
-    let shown = devices;
-    const ft = filterText.trim().toLowerCase();
-    if (ft) shown = devices.filter(d =>
-      d.host.toLowerCase().includes(ft) || (d.v4 || "").includes(ft) || (d.v6 || "").toLowerCase().includes(ft)
-      || (d.os || "").toLowerCase().includes(ft) || (d.user || "").toLowerCase().includes(ft) || d.fqdn.toLowerCase().includes(ft));
-    if (!shown.length) {
-      kids.push({ type: "Row", props: { paddingLeft: 14, paddingTop: 6 }, children: [TX("没有匹配 «" + filterText + "» 的设备", { fontSize: 11, textColor: "textMuted" })] });
-    } else {
-      const onlineList = shown.filter(d => d.online);
-      const offlineList = shown.filter(d => !d.online);
-      if (onlineList.length) {
-        kids.push(sectionHeader("在线", onlineList.length));
-        for (const d of onlineList) kids.push.apply(kids, deviceCard(d));
-      }
-      if (offlineList.length) {
-        kids.push(sectionHeader("离线", offlineList.length));
-        for (const d of offlineList) kids.push.apply(kids, deviceCard(d));
-      }
+    const onlineList = devices.filter(d => d.online);
+    const offlineList = devices.filter(d => !d.online);
+    if (onlineList.length) {
+      kids.push(sectionHeader("在线", onlineList.length));
+      for (const d of onlineList) kids.push.apply(kids, deviceCard(d));
+    }
+    if (offlineList.length) {
+      kids.push(sectionHeader("离线", offlineList.length));
+      for (const d of offlineList) kids.push.apply(kids, deviceCard(d));
     }
   }
   // toast
-  if (toast) kids.push({ type: "Row", props: { paddingLeft: 14, paddingRight: 14, paddingTop: 6 }, children: [
-    TX(toast.text, { fontSize: 10, textColor: toast.type === "warn" ? "warning" : "textMuted" }),
+  if (panelToast) kids.push({ type: "Row", props: { paddingLeft: 14, paddingRight: 14, paddingTop: 6 }, children: [
+    TX(panelToast.text, { fontSize: 10, textColor: panelToast.type === "warn" ? "warning" : "textMuted" }),
   ] });
   const intervalMin = Number((E.inputs && E.inputs.refreshMinutes) || 5);
   kids.push({ type: "Row", props: { paddingLeft: 14, paddingRight: 14, paddingTop: 6, paddingBottom: 8 }, children: [
-    TX("点设备展开详情与复制 · 每 " + intervalMin + " 分钟自动刷新", { fontSize: 10, textColor: "textMuted" }),
+    TX("点设备展开详情 · 点 IP 按钮复制 · 每 " + intervalMin + " 分钟自动刷新", { fontSize: 10, textColor: "textMuted" }),
   ] });
   return { type: "Column", props: { width: 340 }, children: kids };
 }
@@ -464,7 +458,14 @@ export default {
     E = env;
     const now = Date.now();
     if (now - tickTimer >= 60000) { tickTimer = now; }
-    if (!busy) void tick(false).then(() => { try { $metrix.invalidate(); } catch (e) {} });
+    if (!busy) {
+      // 打开面板时若数据已超过 1 分钟，绕过冷却立即刷新（暂停状态除外，避免反复撞限流）
+      if (lastOkAt && now - lastOkAt >= 60000 && now - lastAttemptAt >= 30000 && !paused) {
+        void tick(true).then(() => { try { $metrix.invalidate(); } catch (e) {} });
+      } else {
+        void tick(false).then(() => { try { $metrix.invalidate(); } catch (e) {} });
+      }
+    }
     return { tray: trayView(), panel: panel() };
   },
 };

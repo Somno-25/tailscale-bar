@@ -34,7 +34,7 @@ metrixbar://install/tailscale?registry_url=https%3A%2F%2Fawesome.metrix.bar%2Fda
 **面板**
 
 - 统计条：设备总数、系统分布（Linux 5 · macOS 1 …）、密钥警告数
-- 搜索框：按名称 / IP / 系统 / 所有者实时过滤
+- 打开面板时若数据超过 1 分钟自动强制刷新，看到的一定是新数据
 - 在线/离线两个分区，在线设备排前面
 - 每台设备：状态圆点（绿=在线，灰=离线）、DNS 名称、Tailscale IP、系统与客户端版本
 - 徽章：本机、出口节点、外部节点、未授权、有更新、密钥到期提醒（N 天后到期 / 已过期 N 天）

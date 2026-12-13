@@ -34,7 +34,7 @@ Panel in light and dark themes (sample data):
 **Panel**
 
 - Stats row: total devices, OS distribution (Linux 5 · macOS 1 …), key warning count
-- Search field: filter by name / IP / OS / owner as you type
+- Opening the panel force-refreshes data older than 1 minute, so what you see is always fresh
 - Online / offline sections, online devices first
 - Each device: status dot (green = online, gray = offline), DNS name, Tailscale IP, OS & client version
 - Badges: self, exit node, external node, unauthorized, update available, key expiry warning (expires in N days / expired N days ago)
